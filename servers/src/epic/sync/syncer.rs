@@ -119,10 +119,9 @@ fn header_batch_preserves_window(
 	headers_len == max_headers
 		|| (headers_len > 0
 			&& headers_len < max_headers
-			&& (peer_height < start_height
-				|| start_height
-					.saturating_add(headers_len as u64 - 1)
-					>= peer_height))
+			&& start_height
+				.saturating_add(headers_len as u64 - 1)
+				>= peer_height)
 }
 
 fn next_header_offset(
@@ -1452,7 +1451,7 @@ mod test {
 		let node = TestNode::with_outbound_peer(Capabilities::UNKNOWN);
 		node.peer
 			.info
-			.update_advertised_tip(1_000_000, Difficulty::from_num(1_000_000), 0);
+			.update_advertised_tip(0, Difficulty::from_num(1_000_000), 0);
 		let sync_state = Arc::new(SyncState::new());
 		sync_state.update(SyncStatus::HeaderSync {
 			current_height: 0,
