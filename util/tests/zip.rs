@@ -15,6 +15,8 @@
 use epic_util as util;
 
 use crate::util::zip;
+use ::zip as zip_rs;
+use zip_rs::write::SimpleFileOptions;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -92,4 +94,85 @@ fn zip_unzip() {
 			"Lorem ipsum dolor sit amet, consectetur adipiscing elit"
 		);
 	}
+}
+
+#[test]
+fn extract_rejects_inconsistent_headers() {
+	let root = Path::new("target/tmp/zip_inconsistent_headers");
+	if root.exists() {
+		fs::remove_dir_all(root).unwrap();
+	}
+	let source = root.join("source");
+	let dest = root.join("dest");
+	let relative = PathBuf::from("kernel/pmmr_data.bin");
+	fs::create_dir_all(source.join("kernel")).unwrap();
+	fs::create_dir_all(&dest).unwrap();
+	fs::write(source.join(&relative), b"txhashset data").unwrap();
+
+	let archive_path = root.join("inconsistent.zip");
+	let archive = File::create(&archive_path).unwrap();
+	zip::create_zip(&archive, &source, vec![relative.clone()]).unwrap();
+	drop(archive);
+
+	let local_name = b"kernel/pmmr_data.bin";
+	let cloaked_name = b"output/pmmr_data.bin";
+	let mut bytes = fs::read(&archive_path).unwrap();
+	let offset = bytes
+		.windows(local_name.len())
+		.position(|window| window == local_name)
+		.unwrap();
+	bytes[offset..offset + local_name.len()].copy_from_slice(cloaked_name);
+	fs::write(&archive_path, bytes).unwrap();
+
+	let error = zip::extract_files(File::open(archive_path).unwrap(), &dest, vec![relative])
+		.unwrap_err();
+	assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+	assert!(!dest.join("kernel/pmmr_data.bin").exists());
+}
+
+#[test]
+fn extract_rejects_traversal_and_does_not_create_symlinks() {
+	let root = Path::new("target/tmp/zip_unsafe_entries");
+	if root.exists() {
+		fs::remove_dir_all(root).unwrap();
+	}
+	let dest = root.join("dest");
+	fs::create_dir_all(&dest).unwrap();
+
+	let traversal_archive = root.join("traversal.zip");
+	let mut writer = zip_rs::ZipWriter::new(File::create(&traversal_archive).unwrap());
+	writer
+		.start_file("../outside.bin", SimpleFileOptions::default())
+		.unwrap();
+	writer.write_all(b"outside").unwrap();
+	writer.finish().unwrap();
+	let error = zip::extract_files(
+		File::open(traversal_archive).unwrap(),
+		&dest,
+		vec![PathBuf::from("../outside.bin")],
+	)
+	.unwrap_err();
+	assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+	assert!(!root.join("outside.bin").exists());
+
+	let symlink_archive = root.join("symlink.zip");
+	let mut writer = zip_rs::ZipWriter::new(File::create(&symlink_archive).unwrap());
+	writer
+		.add_symlink(
+			"kernel/pmmr_data.bin",
+			"../../outside.bin",
+			SimpleFileOptions::default(),
+		)
+		.unwrap();
+	writer.finish().unwrap();
+	zip::extract_files(
+		File::open(symlink_archive).unwrap(),
+		&dest,
+		vec![PathBuf::from("kernel/pmmr_data.bin")],
+	)
+	.unwrap();
+	let extracted = dest.join("kernel/pmmr_data.bin");
+	assert!(extracted.is_file());
+	assert!(!fs::symlink_metadata(extracted).unwrap().file_type().is_symlink());
+	assert!(!root.join("outside.bin").exists());
 }
