@@ -445,23 +445,9 @@ impl BlockchainCheckpoints {
 				.unwrap(),
 			},
 			Checkpoint {
-				height: 400000,
+				height: 500000,
 				block_hash: Hash::from_hex(
-					"6578f1cdf5504d29fc757424e75ac60494e0f6d24b7553d124c8bea6ef99b5d8",
-				)
-				.unwrap(),
-			},
-			Checkpoint {
-				height: 600000,
-				block_hash: Hash::from_hex(
-					"de483eafb2141d66bf541a94d8e41858f01ffc517b9fa61d8781483c34c2a6f7",
-				)
-				.unwrap(),
-			},
-			Checkpoint {
-				height: 800000,
-				block_hash: Hash::from_hex(
-					"1465e7c094376e781b1e80ebd6b7a0c6350ec4d6554f9acdd843802162831003",
+					"f6512b8899e0c747fd45168c1fc48b43b3b4bfe0a7fbff5dab8374f60e9c4db5",
 				)
 				.unwrap(),
 			},
@@ -473,30 +459,9 @@ impl BlockchainCheckpoints {
 				.unwrap(),
 			},
 			Checkpoint {
-				height: 1200000,
+				height: 1500000,
 				block_hash: Hash::from_hex(
-					"8d69282df5579d32346ad0f6d3f4e03a43b1e00e741b1f3ba71c2934d81e5e1a",
-				)
-				.unwrap(),
-			},
-			Checkpoint {
-				height: 1400000,
-				block_hash: Hash::from_hex(
-					"e7e34e50e8a5c9bcf3fe7b7ad99e62a848cda37171ce8d37f21bc334035df4d2",
-				)
-				.unwrap(),
-			},
-			Checkpoint {
-				height: 1600000,
-				block_hash: Hash::from_hex(
-					"ba44beaf37776c3e7da3f4a1b906ae238e1178794cbaa90685e3945d2662d7a2",
-				)
-				.unwrap(),
-			},
-			Checkpoint {
-				height: 1800000,
-				block_hash: Hash::from_hex(
-					"4f23aaf2e83e4041cac670226d3024f4468e3b9bb6ffa2548ebc59489bd09b63",
+					"1427d2cd7939aa541b29a18189e7fcc90f608ba2717161e095fb9b5ab1466638",
 				)
 				.unwrap(),
 			},
@@ -508,13 +473,26 @@ impl BlockchainCheckpoints {
 				.unwrap(),
 			},
 			Checkpoint {
-				height: 2200000,
+				height: 2500000,
 				block_hash: Hash::from_hex(
-					"1243520890d08026daba8207ed3d67186da64d2b71b5c1e2dd26d34092dee6ba",
+					"1dac9476f94d8b7ef71d4c970595b05a1f42d63bd901946f5e923fadead0b470",
 				)
 				.unwrap(),
 			},
-			//TODO: (Biz) add more intermediary checkpoints here 
+                        Checkpoint {
+                                height: 3000000,
+                                block_hash: Hash::from_hex(
+                                        "1e4ccbb1eead27c4ebee40cfe79937947ed3f09bd70a960545ffc7a891971473",
+                                )
+                                .unwrap(),
+                        },
+			Checkpoint {
+				height: 3500000,
+				block_hash: Hash::from_hex(
+					"39b10039147c8982c6f8c15b46ac7fd290306762395a7f4b169275b07b377c34",
+				)
+				.unwrap(),
+			},
 			Checkpoint {
 				height: 3710000,
 				block_hash: Hash::from_hex(
@@ -522,6 +500,14 @@ impl BlockchainCheckpoints {
 				)
 				.unwrap(),
 			},
+                        //TODO: (Biz) do we benefit from having more intermediary checkpoints?
+                        Checkpoint {
+                                height: 3820000,
+                                block_hash: Hash::from_hex(
+                                        "091cfb2d4081615ae71cd108f89dc97d6e6241799bda946b0f53fed2286526b0",
+                                )
+                                .unwrap(),
+                        },
 		];
 		return BlockchainCheckpoints { checkpoints };
 	}
