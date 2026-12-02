@@ -314,10 +314,10 @@ mod test {
 	}
 
 	#[test]
-	fn issued_header_request_timeout_also_rotates_without_banning() {
+	fn zero_height_header_request_timeout_rotates_without_banning() {
 		let node = TestNode::with_outbound_peer(Capabilities::UNKNOWN);
 		node.peer.info.update_advertised_tip(
-			1_000_000,
+			0,
 			crate::core::pow::Difficulty::from_num(1_000_000),
 			0,
 		);

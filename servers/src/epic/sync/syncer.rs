@@ -24,7 +24,7 @@ use crate::core::core::hash::Hashed;
 use crate::core::core::BlockHeader;
 use crate::core::pow::Difficulty;
 use crate::epic::sync::body_sync::BodySync;
-use crate::epic::sync::header_sync::{get_locator_heights, HeaderSync};
+use crate::epic::sync::header_sync::HeaderSync;
 use crate::epic::sync::state_sync::StateSync;
 use crate::p2p::{self, PeerInfo};
 use crate::util::StopState;
@@ -107,8 +107,9 @@ fn header_batch_start(header_height: u64, offset: u8) -> u64 {
 		.saturating_add(1)
 }
 
-// A full batch preserves the fixed offset grid. A short batch is terminal only
-// when its actual last header reaches the peer height captured for the request.
+// A full batch preserves the fixed offset grid. A short batch is terminal when
+// it reaches the captured peer height, or demonstrates work when that height
+// was not yet usable for the requested range.
 fn header_batch_preserves_window(
 	start_height: u64,
 	peer_height: u64,
@@ -118,7 +119,6 @@ fn header_batch_preserves_window(
 	headers_len == max_headers
 		|| (headers_len > 0
 			&& headers_len < max_headers
-			&& peer_height >= start_height
 			&& start_height
 				.saturating_add(headers_len as u64 - 1)
 				>= peer_height)
@@ -410,8 +410,6 @@ impl SyncRunner {
 					unwrap_or_restart_loop!(self.chain.compact());
 					self.sync_state.update(SyncStatus::NoSync);
 				}
-				self.request_header_probe();
-
 				// Sleep for 10 seconds but check the stop signal every second
 				for _ in 1..10 {
 					thread::sleep(time::Duration::from_secs(1));
@@ -816,31 +814,29 @@ impl SyncRunner {
 		let header_head = self.chain.header_head()?;
 		let header_height = header_head.height;
 		let status = self.sync_state.status();
+		let advertised_probe = || {
+			advertised_outbound_probe_peer(
+				self.peers
+					.outgoing_connected_peers()
+					.into_iter()
+					.map(|peer| peer.info.clone()),
+				&header_head.total_difficulty,
+			)
+			.map(|peer| (bounded_probe_height(header_height, &peer), peer.addr.0))
+		};
 
 		// Start or resume with one bounded HeaderSync batch. Peer validation is
 		// connection-scoped, while the locally validated header head survives a
 		// restart, so compare fresh advertisements to that persisted head.
 		// The advertisement selects the outbound peer but grants no authority
 		// beyond the headers that the chain subsequently validates.
-		if matches!(status, SyncStatus::Initial | SyncStatus::AwaitingPeers(_))
-			|| (status == SyncStatus::NoSync && local_head.height == 0 && header_height == 0)
-		{
-			if let Some(peer_info) = advertised_outbound_probe_peer(
-				self.peers
-					.outgoing_connected_peers()
-					.into_iter()
-					.map(|peer| peer.info.clone()),
-				&header_head.total_difficulty,
-			) {
+		if matches!(status, SyncStatus::Initial | SyncStatus::AwaitingPeers(_)) {
+			if let Some((target, peer)) = advertised_probe() {
 				debug!(
 					"sync: starting bounded startup HeaderSync with {}",
-					peer_info.addr
+					peer
 				);
-				return Ok((
-					true,
-					bounded_probe_height(header_height, &peer_info),
-					Some(peer_info.addr.0),
-				));
+				return Ok((true, target, Some(peer)));
 			}
 			if header_height > local_head.height {
 				return Ok((true, header_height, None));
@@ -923,6 +919,10 @@ impl SyncRunner {
 					return Ok((true, header_height, Some(peer_info.addr.0)));
 				}
 			}
+			if let Some((target, peer)) = advertised_probe() {
+				debug!("sync: starting bounded HeaderSync with {}", peer);
+				return Ok((true, target, Some(peer)));
+			}
 
 			if local_head.height == 0 && header_height == 0 {
 				debug!(
@@ -981,6 +981,11 @@ impl SyncRunner {
 		if matches!(status, SyncStatus::HeaderSync { .. }) && header_height > local_head.height {
 			return Ok((true, header_height, None));
 		}
+		if matches!(status, SyncStatus::HeaderSync { .. }) && !header_request_pending {
+			if let Some((target, peer)) = advertised_probe() {
+				return Ok((true, target, Some(peer)));
+			}
+		}
 
 		info!(
 			"Node synchronized at {} @ {} [{}]",
@@ -988,46 +993,6 @@ impl SyncRunner {
 		);
 		self.sync_state.update(SyncStatus::NoSync);
 		Ok((false, header_height, None))
-	}
-
-	fn request_header_probe(&self) {
-		let header_head = match self.chain.header_head() {
-			Ok(tip) => tip,
-			Err(_) => return,
-		};
-		let peer_info = match advertised_outbound_probe_peer(
-			self.peers
-				.outgoing_connected_peers()
-				.into_iter()
-				.map(|peer| peer.info.clone()),
-			&header_head.total_difficulty,
-		) {
-			Some(peer) => peer,
-			None => return,
-		};
-		let locator = match get_locator_heights(header_head.height)
-			.into_iter()
-			.map(|height| {
-				self.chain
-					.get_header_by_height(height)
-					.map(|header| header.hash())
-			})
-			.collect::<Result<Vec<_>, _>>()
-		{
-			Ok(locator) => locator,
-			Err(e) => {
-				debug!("sync: failed to build bounded probe locator: {:?}", e);
-				return;
-			}
-		};
-		if let Some(peer) = self.peers.get_connected_peer(peer_info.addr) {
-			match peer.send_bounded_header_request(locator) {
-				Ok(_) => debug!("sync: sent bounded header probe to {}", peer.info.addr),
-				Err(_) => {
-					let _ = self.peers.disconnect_peer(peer.info.addr);
-				}
-			}
-		}
 	}
 }
 
@@ -1130,6 +1095,36 @@ mod test {
 		assert!(needs_syncing);
 		assert_eq!(height, p2p::MAX_BLOCK_HEADERS as u64);
 		assert_eq!(peer, Some(node.peer.info.addr.0));
+	}
+
+	#[test]
+	fn no_sync_non_genesis_starts_normal_header_sync_from_raw_work() {
+		let node = TestNode::with_outbound_peer(Capabilities::HEADER_FASTSYNC);
+		node.persist_header_head(1, 100);
+		let header = node.chain.get_header_by_height(1).unwrap();
+		let store = node.chain.store();
+		let batch = store.batch().unwrap();
+		batch
+			.save_body_head(&chain::Tip::from_header(&header))
+			.unwrap();
+		batch.commit().unwrap();
+		node.peer
+			.info
+			.update_advertised_tip(0, Difficulty::from_num(1_000_000), 0);
+		let sync_state = Arc::new(SyncState::new());
+		sync_state.update(SyncStatus::NoSync);
+		let runner = SyncRunner::new(
+			sync_state.clone(),
+			node.server.peers.clone(),
+			node.chain.clone(),
+			Arc::new(StopState::new()),
+		);
+
+		let (needs_syncing, target, selected) = runner.needs_syncing().unwrap();
+		assert!(needs_syncing);
+		assert_eq!(target, 1 + p2p::MAX_BLOCK_HEADERS as u64);
+		assert_eq!(selected, Some(node.peer.info.addr.0));
+		assert_eq!(sync_state.status(), SyncStatus::NoSync);
 	}
 
 	#[test]
@@ -1257,7 +1252,6 @@ mod test {
 		let max_headers = p2p::MAX_BLOCK_HEADERS as usize;
 
 		assert!(!header_batch_preserves_window(start, start, 0));
-		assert!(!header_batch_preserves_window(start, start - 1, 1));
 		assert!(header_batch_preserves_window(start, u64::MAX, max_headers));
 		assert!(!header_batch_preserves_window(
 			start,
@@ -1277,6 +1271,14 @@ mod test {
 				headers_len,
 			));
 		}
+	}
+
+	#[test]
+	fn short_header_batch_accepts_unusable_advertised_height() {
+		let start = header_batch_start(100, 0);
+
+		assert!(header_batch_preserves_window(start, start - 1, 1));
+		assert!(header_batch_preserves_window(start, 0, 15));
 	}
 
 	#[test]
@@ -1445,11 +1447,11 @@ mod test {
 	}
 
 	#[test]
-	fn active_sync_callsite_is_not_pinned_by_raw_work() {
+	fn active_sync_schedules_raw_work_before_no_sync() {
 		let node = TestNode::with_outbound_peer(Capabilities::UNKNOWN);
 		node.peer
 			.info
-			.update_advertised_tip(1_000_000, Difficulty::from_num(1_000_000), 0);
+			.update_advertised_tip(0, Difficulty::from_num(1_000_000), 0);
 		let sync_state = Arc::new(SyncState::new());
 		sync_state.update(SyncStatus::HeaderSync {
 			current_height: 0,
@@ -1462,10 +1464,11 @@ mod test {
 			Arc::new(StopState::new()),
 		);
 
-		let (needs_syncing, _, selected) = runner.needs_syncing().unwrap();
-		assert!(!needs_syncing);
-		assert!(selected.is_none());
-		assert_eq!(sync_state.status(), SyncStatus::NoSync);
+		let (needs_syncing, target, selected) = runner.needs_syncing().unwrap();
+		assert!(needs_syncing);
+		assert_eq!(target, p2p::MAX_BLOCK_HEADERS as u64);
+		assert_eq!(selected, Some(node.peer.info.addr.0));
+		assert!(matches!(sync_state.status(), SyncStatus::HeaderSync { .. }));
 	}
 
 	#[test]
