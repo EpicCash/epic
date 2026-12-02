@@ -23,7 +23,7 @@ use walkdir::WalkDir;
 
 use self::zip_rs::result::{ZipError, ZipResult};
 
-use self::zip_rs::write::FileOptions;
+use self::zip_rs::write::SimpleFileOptions;
 use zip as zip_rs;
 
 fn invalid_archive_error(error: ZipError) -> io::Error {
@@ -78,7 +78,7 @@ pub fn create_zip(dst_file: &File, src_dir: &Path, files: Vec<PathBuf>) -> io::R
 		BufWriter::new(zip)
 	};
 
-	let options: FileOptions = FileOptions::default()
+	let options = SimpleFileOptions::default()
 		.compression_method(zip_rs::CompressionMethod::Stored)
 		.unix_permissions(0o644);
 
@@ -93,7 +93,11 @@ pub fn create_zip(dst_file: &File, src_dir: &Path, files: Vec<PathBuf>) -> io::R
 		}
 	}
 
-	writer.get_mut().finish()?;
+	writer.flush()?;
+	writer
+		.into_inner()
+		.map_err(|error| error.into_error())?
+		.finish()?;
 	dst_file.sync_all()?;
 	Ok(())
 }
@@ -110,7 +114,13 @@ pub fn extract_files(from_archive: File, dest: &Path, files: Vec<PathBuf>) -> io
 				.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid zip path"))?;
 			match archive.by_name(name) {
 				Ok(file) => {
-					let path = dest.join(file.mangled_name());
+					let enclosed_name = file
+						.enclosed_name()
+						.filter(|path| path == &x)
+						.ok_or_else(|| {
+							io::Error::new(io::ErrorKind::InvalidData, "invalid archive path")
+						})?;
+					let path = dest.join(enclosed_name);
 					let parent_dir = path.parent().ok_or_else(|| {
 						io::Error::new(io::ErrorKind::InvalidData, "invalid archive path")
 					})?;
@@ -162,7 +172,7 @@ mod test {
 		)));
 		assert_eq!(local.kind(), io::ErrorKind::PermissionDenied);
 		assert_eq!(
-			invalid_archive_error(ZipError::InvalidArchive("bad header")).kind(),
+			invalid_archive_error(ZipError::InvalidArchive("bad header".into())).kind(),
 			io::ErrorKind::InvalidData
 		);
 		assert_eq!(
@@ -192,7 +202,7 @@ pub fn compress(src_dir: &Path, dst_file: &File) -> ZipResult<()> {
 		)));
 	}
 
-	let options = FileOptions::default()
+	let options = SimpleFileOptions::default()
 		.compression_method(zip_rs::CompressionMethod::Stored)
 		.unix_permissions(0o644);
 
@@ -240,20 +250,21 @@ where
 
 		for i in 0..archive.len() {
 			let mut file = archive.by_index(i)?;
-			let san_name = file.mangled_name();
-			if san_name.to_str().unwrap_or("").replace("\\", "/") != file.name().replace("\\", "/")
+			let name = file.name()?.into_owned();
+			let san_name = file.mangled_name()?;
+			if san_name.to_str().unwrap_or("").replace("\\", "/") != name.replace("\\", "/")
 				|| !expected(&san_name)
 			{
 				info!(
 					"ignoring a suspicious file: {}, got {:?}",
-					file.name(),
+					name,
 					san_name.to_str()
 				);
 				continue;
 			}
-			let file_path = dest.join(san_name);
+			let file_path = dest.join(&san_name);
 
-			if (&*file.name()).ends_with('/') {
+			if name.ends_with('/') {
 				fs::create_dir_all(&file_path)?;
 			} else {
 				if let Some(p) = file_path.parent() {
@@ -280,7 +291,7 @@ where
 				if let Some(mode) = file.unix_mode() {
 					fs::set_permissions(
 						&file_path.to_str().unwrap(),
-						PermissionsExt::from_mode(mode),
+						PermissionsExt::from_mode(mode & 0o777),
 					)?;
 				}
 			}
@@ -295,7 +306,7 @@ where
 		Err(_) => {
 			error!("panic occurred on zip::decompress!");
 			Err(zip::result::ZipError::InvalidArchive(
-				"panic occurred on zip::decompress",
+				"panic occurred on zip::decompress".into(),
 			))
 		}
 	}
