@@ -108,6 +108,9 @@ pub fn extract_files(from_archive: File, dest: &Path, files: Vec<PathBuf>) -> io
 	let files: Vec<_> = files.iter().cloned().collect();
 	let res = thread::spawn(move || -> io::Result<()> {
 		let mut archive = zip_rs::ZipArchive::new(from_archive).map_err(invalid_archive_error)?;
+		archive
+			.validate_header_consistency()
+			.map_err(invalid_archive_error)?;
 		for x in files {
 			let name = x
 				.to_str()
@@ -247,6 +250,7 @@ where
 	}));
 	let result = panic::catch_unwind(move || {
 		let mut archive = zip_rs::ZipArchive::new(src_file)?;
+		archive.validate_header_consistency()?;
 
 		for i in 0..archive.len() {
 			let mut file = archive.by_index(i)?;
