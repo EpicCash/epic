@@ -56,6 +56,11 @@ fn should_skip_pow(config: &ServerConfig, checkpointed: bool, below_tip_window: 
 				&& below_tip_window))
 }
 
+//TODO: (Biz) this needs changed if we ever add Testnet checkpoints
+fn reached_latest_checkpoint(height: u64) -> bool {
+	height >= chain::types::BlockchainCheckpoints::new().checkpoints.last().unwrap().height
+}
+
 fn is_bad_txhashset_data(error: &chain::Error) -> bool {
 	matches!(
 		error,
@@ -447,6 +452,15 @@ where
 		}
 
 		if should_skip_pow(&self.config, within_checkpointed_range, true) {
+			//TODO: (Biz) this needs changed if we ever add Testnet checkpoints
+			if self.config.chain_type == global::ChainTypes::Mainnet
+				&& reached_latest_checkpoint(self.chain().head()?.height)
+			{
+				// ban a peer that claims higher cumulative difficulty 
+				// for headers within checkpointed range. pow is expensive,
+				// and we gain nothing by verifying work below checkpointed block
+				return Ok(false);
+			}
 			ctx_option = Options::SKIP_POW;
 		}
 
