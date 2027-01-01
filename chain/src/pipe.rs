@@ -79,8 +79,8 @@ fn validate_pow_only(header: &BlockHeader, ctx: &mut BlockContext<'_>) -> Result
 
 /// Runs the block processing pipeline, including validation and finding a
 /// place for the new block in the chain.
-/// Returns new head if chain head updated.
-pub fn process_block(b: &Block, ctx: &mut BlockContext<'_>) -> Result<Option<Tip>, Error> {
+/// Returns new head if chain head updated, and the height of the fork point.
+pub fn process_block(b: &Block, ctx: &mut BlockContext<'_>) -> Result<(Option<Tip>, u64), Error> {
     debug!(
         "pipe: process_block {} at {} [in/out/kern: {}/{}/{}]",
         b.hash(),
@@ -125,8 +125,9 @@ pub fn process_block(b: &Block, ctx: &mut BlockContext<'_>) -> Result<Option<Tip
     let ref mut header_pmmr = &mut ctx.header_pmmr;
     let ref mut txhashset = &mut ctx.txhashset;
     let ref mut batch = &mut ctx.batch;
+    let mut fork_height = 0;
     let (block_sums, spent) = txhashset::extending(header_pmmr, txhashset, batch, |ext, batch| {
-        rewind_and_apply_fork(&prev, ext, batch)?;
+        fork_height = rewind_and_apply_fork(&prev, ext, batch)?;
 
         // Check any coinbase being spent have matured sufficiently.
         // This needs to be done within the context of a potentially
@@ -174,9 +175,9 @@ pub fn process_block(b: &Block, ctx: &mut BlockContext<'_>) -> Result<Option<Tip
     if has_more_work(&b.header, &head) {
         let head = Tip::from_header(&b.header);
         update_head(&head, &mut ctx.batch)?;
-        Ok(Some(head))
+        Ok((Some(head), fork_height))
     } else {
-        Ok(None)
+        Ok((None, fork_height))
     }
 }
 
@@ -659,12 +660,12 @@ pub fn rewind_and_apply_header_fork(
 /// Utility function to handle forks. From the forked block, jump backward
 /// to find to fork point. Rewind the txhashset to the fork point and apply all
 /// necessary blocks prior to the one being processed to set the txhashset in
-/// the expected state.
+/// the expected state. Returns the height of the fork point.
 pub fn rewind_and_apply_fork(
     header: &BlockHeader,
     ext: &mut txhashset::ExtensionPair<'_>,
     batch: &store::Batch<'_>,
-) -> Result<(), Error> {
+) -> Result<u64, Error> {
     let ref mut extension = ext.extension;
     let ref mut header_extension = ext.header_extension;
     // Prepare the header MMR.
@@ -702,7 +703,7 @@ pub fn rewind_and_apply_fork(
         // Re-apply the blocks.
         apply_block_to_txhashset(&fb, ext, batch)?;
     }
-    Ok(())
+    Ok(fork_point.height)
 }
 
 fn validate_utxo(
