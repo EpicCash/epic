@@ -340,7 +340,7 @@ impl Chain {
 		res
 	}
 
-	fn determine_status(&self, head: Option<Tip>, prev_head: Tip) -> BlockStatus {
+	fn determine_status(&self, head: Option<Tip>, prev_head: Tip, fork_height: u64) -> BlockStatus {
 		// We have more work if the chain head is updated.
 		let is_more_work = head.is_some();
 
@@ -350,7 +350,7 @@ impl Chain {
 			if head.prev_block_h == prev_head.last_block_h {
 				is_next_block = true;
 			} else {
-				reorg_depth = Some(prev_head.height.saturating_sub(head.height) + 1);
+				reorg_depth = Some(prev_head.height.saturating_sub(fork_height));
 			}
 		}
 
@@ -431,7 +431,7 @@ impl Chain {
 		// Only do this once we know the header PoW is valid.
 		self.check_orphan(&b, opts)?;
 
-		let (maybe_new_head, prev_head) = {
+		let (maybe_new_head, prev_head, fork_height) = {
 			let mut header_pmmr = self.header_pmmr.write();
 			let mut txhashset = self.txhashset.write();
 			let batch = self.store.batch()?;
@@ -439,7 +439,7 @@ impl Chain {
 
 			let prev_head = ctx.batch.head()?;
 
-			let maybe_new_head = pipe::process_block(&b, &mut ctx)?;
+			let (maybe_new_head, fork_height) = pipe::process_block(&b, &mut ctx)?;
 
 			// We have flushed txhashset extension changes to disk
 			// but not yet committed the batch.
@@ -448,10 +448,10 @@ impl Chain {
 			ctx.batch.commit()?;
 
 			// release the lock and let the batch go before post-processing
-			(maybe_new_head, prev_head)
+			(maybe_new_head, prev_head, fork_height)
 		};
 
-		let status = self.determine_status(maybe_new_head.clone(), prev_head);
+		let status = self.determine_status(maybe_new_head.clone(), prev_head, fork_height);
 
 		// notifying other parts of the system of the update
 		self.adapter.block_accepted(&b, status, opts);
